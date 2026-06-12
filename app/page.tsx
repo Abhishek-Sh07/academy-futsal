@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BarChart3,
   CalendarDays,
   Check,
   ClipboardCheck,
@@ -18,7 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import type { User } from "@supabase/supabase-js";
 
-type Tab = "students" | "attendance" | "fees";
+type Tab = "students" | "attendance" | "fees" | "reports";
 type FeeStatus = "Paid" | "Pending" | "Partial";
 type AttendanceStatus = "Present" | "Absent" | "Late";
 
@@ -46,6 +47,24 @@ type StudentRow = {
   fee_status: FeeStatus;
   attendance: AttendanceStatus;
   is_active?: boolean;
+};
+
+type AttendanceReportRow = {
+  id: number;
+  student_id: number;
+  student_name: string;
+  batch: string;
+  attendance_date: string;
+  status: AttendanceStatus;
+};
+
+type PaymentReportRow = {
+  id: number;
+  student_id: number;
+  student_name: string;
+  batch: string;
+  amount: number;
+  payment_date: string;
 };
 
 const initialStudents: Student[] = [
@@ -109,11 +128,34 @@ const initialStudents: Student[] = [
 const navItems: { id: Tab; label: string; icon: typeof UsersRound }[] = [
   { id: "students", label: "Students", icon: UsersRound },
   { id: "attendance", label: "Attendance", icon: ClipboardCheck },
-  { id: "fees", label: "Fees", icon: CreditCard }
+  { id: "fees", label: "Fees", icon: CreditCard },
+  { id: "reports", label: "Reports", icon: BarChart3 }
 ];
 
 function money(value: number) {
   return `Rs. ${value.toLocaleString("en-IN")}`;
+}
+
+function todayString() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function monthStartString() {
+  const date = new Date();
+  return new Date(date.getFullYear(), date.getMonth(), 1).toISOString().slice(0, 10);
+}
+
+function weekStartString() {
+  const date = new Date();
+  const day = date.getDay() || 7;
+  const monday = new Date(date);
+  monday.setDate(date.getDate() - day + 1);
+  return monday.toISOString().slice(0, 10);
+}
+
+function csvEscape(value: string | number) {
+  const text = String(value);
+  return `"${text.replaceAll('"', '""')}"`;
 }
 
 function fromDbStudent(row: StudentRow): Student {
@@ -147,6 +189,8 @@ export default function Home() {
   const [dataSource, setDataSource] = useState<"supabase" | "local">(
     isSupabaseConfigured ? "supabase" : "local"
   );
+  const [attendanceReports, setAttendanceReports] = useState<AttendanceReportRow[]>([]);
+  const [paymentReports, setPaymentReports] = useState<PaymentReportRow[]>([]);
 
   useEffect(() => {
     if (!supabase) {
@@ -210,6 +254,44 @@ export default function Home() {
     loadStudents();
   }, [user]);
 
+  useEffect(() => {
+    async function loadReports() {
+      if (!supabase || !user) return;
+
+      const [attendanceResult, paymentResult] = await Promise.all([
+        supabase
+          .from("attendance_records")
+          .select("*")
+          .gte("attendance_date", monthStartString())
+          .order("attendance_date", { ascending: false }),
+        supabase
+          .from("payment_records")
+          .select("*")
+          .gte("payment_date", monthStartString())
+          .order("payment_date", { ascending: false })
+      ]);
+
+      if (attendanceResult.error) {
+        setNotice(`Report error: ${attendanceResult.error.message}`);
+      } else {
+        setAttendanceReports((attendanceResult.data ?? []) as AttendanceReportRow[]);
+      }
+
+      if (paymentResult.error) {
+        setNotice(`Payment report error: ${paymentResult.error.message}`);
+      } else {
+        setPaymentReports(
+          (paymentResult.data ?? []).map((row) => ({
+            ...(row as PaymentReportRow),
+            amount: Number((row as PaymentReportRow).amount)
+          }))
+        );
+      }
+    }
+
+    loadReports();
+  }, [user]);
+
   const filteredStudents = useMemo(() => {
     return studentRecords.filter((student) => {
       const text = `${student.name} ${student.phone} ${student.batch} ${
@@ -257,11 +339,36 @@ export default function Home() {
         .from("academy_students")
         .update({ paid: nextPaid, fee_status: nextStatus })
         .eq("id", studentId);
-      setIsSaving(false);
 
       if (error) {
+        setIsSaving(false);
         setNotice(`Payment not saved: ${error.message}`);
         return;
+      }
+
+      const paymentResult = await supabase
+        .from("payment_records")
+        .insert({
+          student_id: targetStudent.id,
+          student_name: targetStudent.name,
+          batch: targetStudent.batch,
+          amount,
+          payment_date: todayString()
+        })
+        .select("*")
+        .single();
+      setIsSaving(false);
+
+      if (paymentResult.error) {
+        setNotice(`Payment saved, report entry failed: ${paymentResult.error.message}`);
+      } else if (paymentResult.data) {
+        setPaymentReports((currentReports) => [
+          {
+            ...(paymentResult.data as PaymentReportRow),
+            amount: Number((paymentResult.data as PaymentReportRow).amount)
+          },
+          ...currentReports
+        ]);
       }
     }
 
@@ -400,7 +507,7 @@ export default function Home() {
   }
 
   async function saveAttendance() {
-    const updates = studentRecords.map((student) => ({
+    const updates = activeStudents.map((student) => ({
       id: student.id,
       attendance: attendance[student.id] ?? student.attendance
     }));
@@ -422,6 +529,32 @@ export default function Home() {
       if (failedUpdate?.error) {
         setNotice(`Attendance not saved: ${failedUpdate.error.message}`);
         return;
+      }
+
+      const reportRows = activeStudents.map((student) => ({
+        student_id: student.id,
+        student_name: student.name,
+        batch: student.batch,
+        attendance_date: todayString(),
+        status: attendance[student.id] ?? student.attendance
+      }));
+
+      const reportResult = await client
+        .from("attendance_records")
+        .upsert(reportRows, { onConflict: "student_id,attendance_date" })
+        .select("*");
+      setIsSaving(false);
+
+      if (reportResult.error) {
+        setNotice(`Attendance saved, report failed: ${reportResult.error.message}`);
+      } else {
+        const savedRows = (reportResult.data ?? []) as AttendanceReportRow[];
+        setAttendanceReports((currentReports) => {
+          const replaced = currentReports.filter(
+            (report) => report.attendance_date !== todayString()
+          );
+          return [...savedRows, ...replaced];
+        });
       }
     }
 
@@ -525,7 +658,7 @@ export default function Home() {
         </div>
 
         <div className="mt-5 rounded-3xl bg-white p-3 shadow-[0_18px_60px_rgba(24,48,31,0.10)]">
-          <nav className="grid grid-cols-3 gap-2">
+          <nav className="grid grid-cols-4 gap-2">
             {navItems.map((item) => (
               <button
                 key={item.id}
@@ -567,6 +700,13 @@ export default function Home() {
           )}
           {activeTab === "fees" && (
             <FeesTab students={activeStudents} onOpenPayment={openPayment} />
+          )}
+          {activeTab === "reports" && (
+            <ReportsTab
+              students={activeStudents}
+              attendanceReports={attendanceReports}
+              paymentReports={paymentReports}
+            />
           )}
         </div>
       </section>
@@ -1005,6 +1145,187 @@ function FeesTab({
         )}
       </div>
     </section>
+  );
+}
+
+function ReportsTab({
+  students,
+  attendanceReports,
+  paymentReports
+}: {
+  students: Student[];
+  attendanceReports: AttendanceReportRow[];
+  paymentReports: PaymentReportRow[];
+}) {
+  const weekStart = weekStartString();
+  const monthStart = monthStartString();
+  const weeklyAttendance = attendanceReports.filter(
+    (report) => report.attendance_date >= weekStart
+  );
+  const monthlyPayments = paymentReports.filter(
+    (payment) => payment.payment_date >= monthStart
+  );
+
+  const weeklyPresent = weeklyAttendance.filter((report) => report.status === "Present").length;
+  const weeklyLate = weeklyAttendance.filter((report) => report.status === "Late").length;
+  const weeklyAbsent = weeklyAttendance.filter((report) => report.status === "Absent").length;
+  const totalExpected = students.reduce((sum, student) => sum + student.fee, 0);
+  const totalPaid = students.reduce((sum, student) => sum + student.paid, 0);
+  const totalDue = totalExpected - totalPaid;
+  const paidStudents = students.filter((student) => student.feeStatus === "Paid").length;
+  const pendingStudents = students.filter((student) => student.feeStatus !== "Paid").length;
+  const monthlyHistoryCollected = monthlyPayments.reduce(
+    (sum, payment) => sum + Number(payment.amount),
+    0
+  );
+
+  function downloadFeeCsv() {
+    const rows = [
+      ["Student", "Batch", "Monthly Fee", "Paid", "Due", "Status"],
+      ...students.map((student) => [
+        student.name,
+        student.batch,
+        student.fee,
+        student.paid,
+        student.fee - student.paid,
+        student.feeStatus
+      ])
+    ];
+    const csv = rows.map((row) => row.map(csvEscape).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `futsal-fee-report-${monthStart}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <section className="rounded-[1.75rem] bg-white p-4 shadow-[0_18px_60px_rgba(24,48,31,0.10)] sm:p-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-bold text-[#77837a]">This week and month</p>
+          <h2 className="text-2xl font-black tracking-normal">Reports</h2>
+        </div>
+        <button
+          onClick={downloadFeeCsv}
+          className="inline-flex h-12 items-center justify-center rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
+        >
+          Download CSV
+        </button>
+      </div>
+
+      <div className="mt-5 grid gap-3 sm:grid-cols-3">
+        <ReportCard label="Expected fees" value={money(totalExpected)} />
+        <ReportCard label="Collected" value={money(totalPaid)} helper={`${money(monthlyHistoryCollected)} recorded this month`} />
+        <ReportCard label="Pending" value={money(totalDue)} helper={`${pendingStudents} pending, ${paidStudents} paid`} />
+      </div>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-2">
+        <div className="rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
+          <h3 className="text-lg font-black">Weekly attendance</h3>
+          <p className="mt-1 text-sm font-semibold text-[#77837a]">From {weekStart}</p>
+          <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+            <FeeBox label="Present" value={String(weeklyPresent)} />
+            <FeeBox label="Late" value={String(weeklyLate)} />
+            <FeeBox label="Absent" value={String(weeklyAbsent)} strong={weeklyAbsent > 0} />
+          </div>
+          <div className="mt-4 space-y-2">
+            {weeklyAttendance.length > 0 ? (
+              weeklyAttendance.slice(0, 8).map((report) => (
+                <ReportRow
+                  key={`${report.student_id}-${report.attendance_date}`}
+                  title={report.student_name}
+                  detail={`${report.batch} · ${report.attendance_date}`}
+                  value={report.status}
+                />
+              ))
+            ) : (
+              <EmptyState
+                title="No weekly attendance yet"
+                text="Open Attendance and press Save to create today's report."
+              />
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
+          <h3 className="text-lg font-black">Monthly fee report</h3>
+          <p className="mt-1 text-sm font-semibold text-[#77837a]">From {monthStart}</p>
+          <div className="mt-4 space-y-2">
+            {students.map((student) => (
+              <ReportRow
+                key={student.id}
+                title={student.name}
+                detail={`${student.batch} · Due ${money(student.fee - student.paid)}`}
+                value={student.feeStatus}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
+        <h3 className="text-lg font-black">Recent payments</h3>
+        <div className="mt-4 space-y-2">
+          {monthlyPayments.length > 0 ? (
+            monthlyPayments.slice(0, 8).map((payment) => (
+              <ReportRow
+                key={payment.id}
+                title={payment.student_name}
+                detail={`${payment.batch} · ${payment.payment_date}`}
+                value={money(payment.amount)}
+              />
+            ))
+          ) : (
+            <EmptyState
+              title="No payment history yet"
+              text="Mark a payment to create a payment record."
+            />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ReportCard({
+  label,
+  value,
+  helper
+}: {
+  label: string;
+  value: string;
+  helper?: string;
+}) {
+  return (
+    <article className="rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
+      <p className="text-sm font-bold text-[#77837a]">{label}</p>
+      <p className="mt-2 text-2xl font-black">{value}</p>
+      {helper && <p className="mt-2 text-xs font-bold text-[#77837a]">{helper}</p>}
+    </article>
+  );
+}
+
+function ReportRow({
+  title,
+  detail,
+  value
+}: {
+  title: string;
+  detail: string;
+  value: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl bg-white p-3 ring-1 ring-[#e5ebe3]">
+      <div className="min-w-0">
+        <p className="truncate font-black">{title}</p>
+        <p className="mt-1 truncate text-sm font-semibold text-[#77837a]">{detail}</p>
+      </div>
+      <span className="shrink-0 text-sm font-black text-[#285f3c]">{value}</span>
+    </div>
   );
 }
 
