@@ -1,5 +1,5 @@
 {
-  "name": "gravity-studio-hero",
+  "name": "futsal-academy-manager",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@react-three/fiber": "^9.0.0",
+    "@supabase/supabase-js": "^2.108.1",
     "framer-motion": "^12.0.0",
     "gsap": "^3.12.5",
     "lenis": "^1.1.20",

@@ -3,10 +3,8 @@
 @tailwind utilities;
 
 :root {
-  --font-display: "Gravity Display";
-  --font-body: "Gravity Text";
-  --background: #010508;
-  --foreground: #f5f5f5;
+  --background: #f4f6f9;
+  --foreground: #101827;
 }
 
 * {
@@ -16,19 +14,22 @@
 html {
   background: var(--background);
   color: var(--foreground);
-  scroll-behavior: auto;
+  scroll-behavior: smooth;
 }
 
 body {
   min-height: 100vh;
   margin: 0;
   overflow-x: hidden;
-  background:
-    radial-gradient(circle at 78% 34%, rgba(187, 246, 226, 0.08), transparent 28rem),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 38rem),
-    var(--background);
+  background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-body), "Avenir Next", "Helvetica Neue", sans-serif;
+  font-family:
+    ui-sans-serif,
+    "Avenir Next",
+    "Segoe UI",
+    Helvetica,
+    Arial,
+    sans-serif;
   letter-spacing: 0;
 }
 
@@ -38,13 +39,42 @@ a {
 }
 
 button,
-a {
+a,
+input,
+select {
   -webkit-tap-highlight-color: transparent;
 }
 
+button,
+select {
+  cursor: pointer;
+}
+
 ::selection {
-  background: #bbf6e2;
-  color: #010508;
+  background: #dc2626;
+  color: white;
+}
+
+@layer components {
+  .eyebrow {
+    @apply text-xs font-black uppercase tracking-[0.16em] text-slate-400;
+  }
+
+  .section-title {
+    @apply mt-1 text-2xl font-black tracking-normal text-slate-950;
+  }
+
+  .primary-button {
+    @apply inline-flex min-h-12 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-3 text-sm font-black text-white shadow-lg shadow-red-950/10 transition hover:bg-red-500;
+  }
+
+  .soft-button {
+    @apply inline-flex min-h-10 items-center justify-center rounded-lg bg-slate-100 px-3 py-2 text-sm font-black text-slate-700 transition hover:bg-slate-200;
+  }
+
+  .icon-action {
+    @apply grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-red-600 text-white transition hover:bg-red-500;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -55,14 +85,5 @@ a {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.001ms !important;
-  }
-}
-
-@keyframes gravity-entrance-scroll {
-  0% {
-    transform: translateY(-120%);
-  }
-  100% {
-    transform: translateY(260%);
   }
 }

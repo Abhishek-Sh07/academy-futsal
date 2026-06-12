@@ -1,10 +1,20 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Gravity Studio",
+  title: "Futsal Academy Manager",
   description:
-    "Gravity Studio creates brand identities, websites, and digital products for modern brands."
+    "A simple admin PWA for futsal academy students, attendance, and fee tracking.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Futsal Manager"
+  }
+};
+
+export const viewport: Viewport = {
+  themeColor: "#071225"
 };
 
 export default function RootLayout({
