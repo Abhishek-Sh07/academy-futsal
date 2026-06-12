@@ -172,6 +172,15 @@ function defaultDateForMonth(monthValue: string) {
   return monthValue === currentMonthValue() ? todayString() : monthStartString(monthValue);
 }
 
+function defaultAttendanceForStudents(students: Student[], selectedDate: string) {
+  return Object.fromEntries(
+    students.map((student) => [
+      student.id,
+      selectedDate === todayString() ? student.attendance : "Present"
+    ])
+  ) as Record<number, AttendanceStatus>;
+}
+
 function csvEscape(value: string | number) {
   const text = String(value);
   return `"${text.replaceAll('"', '""')}"`;
@@ -217,6 +226,7 @@ export default function Home() {
     isSupabaseConfigured ? "supabase" : "local"
   );
   const [selectedAttendanceDate, setSelectedAttendanceDate] = useState(todayString());
+  const [attendanceDateHasRecords, setAttendanceDateHasRecords] = useState(true);
   const [selectedFeeMonth, setSelectedFeeMonth] = useState(currentMonthValue());
   const [selectedReportMonth, setSelectedReportMonth] = useState(currentMonthValue());
   const [attendanceReports, setAttendanceReports] = useState<AttendanceReportRow[]>([]);
@@ -300,11 +310,8 @@ export default function Home() {
       }
 
       if (!data || data.length === 0) {
-        setAttendance(
-          Object.fromEntries(
-            studentRecords.map((student) => [student.id, student.attendance])
-          )
-        );
+        setAttendance(defaultAttendanceForStudents(studentRecords, selectedAttendanceDate));
+        setAttendanceDateHasRecords(false);
         return;
       }
 
@@ -319,6 +326,7 @@ export default function Home() {
           ])
         )
       );
+      setAttendanceDateHasRecords(true);
     }
 
     loadAttendanceForDate();
@@ -622,21 +630,23 @@ export default function Home() {
 
     if (supabase) {
       const client = supabase;
-      setIsSaving(true);
-      const results = await Promise.all(
-        updates.map((update) =>
-          client
-            .from("academy_students")
-            .update({ attendance: update.attendance })
-            .eq("id", update.id)
-        )
-      );
-      setIsSaving(false);
+      if (selectedAttendanceDate === todayString()) {
+        setIsSaving(true);
+        const results = await Promise.all(
+          updates.map((update) =>
+            client
+              .from("academy_students")
+              .update({ attendance: update.attendance })
+              .eq("id", update.id)
+          )
+        );
+        setIsSaving(false);
 
-      const failedUpdate = results.find((result) => result.error);
-      if (failedUpdate?.error) {
-        setNotice(`Attendance not saved: ${failedUpdate.error.message}`);
-        return;
+        const failedUpdate = results.find((result) => result.error);
+        if (failedUpdate?.error) {
+          setNotice(`Attendance not saved: ${failedUpdate.error.message}`);
+          return;
+        }
       }
 
       const reportRows = activeStudents.map((student) => ({
@@ -656,6 +666,7 @@ export default function Home() {
       if (reportResult.error) {
         setNotice(`Attendance saved. ${reportSetupMessage(reportResult.error.message)}`);
       } else {
+        setAttendanceDateHasRecords(true);
         const savedRows = (reportResult.data ?? []) as AttendanceReportRow[];
         if (selectedAttendanceDate.startsWith(selectedReportMonth)) {
           setAttendanceReports((currentReports) => {
@@ -668,12 +679,14 @@ export default function Home() {
       }
     }
 
-    setStudentRecords((currentStudents) =>
-      currentStudents.map((student) => ({
-        ...student,
-        attendance: attendance[student.id] ?? student.attendance
-      }))
-    );
+    if (selectedAttendanceDate === todayString()) {
+      setStudentRecords((currentStudents) =>
+        currentStudents.map((student) => ({
+          ...student,
+          attendance: attendance[student.id] ?? student.attendance
+        }))
+      );
+    }
     setNotice("Attendance saved.");
   }
 
@@ -805,6 +818,7 @@ export default function Home() {
               setAttendance={setAttendance}
               selectedDate={selectedAttendanceDate}
               setSelectedDate={setSelectedAttendanceDate}
+              hasSavedRecords={attendanceDateHasRecords}
               students={activeStudents}
               onSaveAttendance={saveAttendance}
               isSaving={isSaving}
@@ -1143,6 +1157,7 @@ function AttendanceTab({
   setAttendance,
   selectedDate,
   setSelectedDate,
+  hasSavedRecords,
   students,
   onSaveAttendance,
   isSaving
@@ -1151,6 +1166,7 @@ function AttendanceTab({
   setAttendance: (value: Record<number, AttendanceStatus>) => void;
   selectedDate: string;
   setSelectedDate: (value: string) => void;
+  hasSavedRecords: boolean;
   students: Student[];
   onSaveAttendance: () => void;
   isSaving: boolean;
@@ -1161,6 +1177,9 @@ function AttendanceTab({
         <div>
           <p className="text-sm font-bold text-[#77837a]">{selectedDate}</p>
           <h2 className="text-2xl font-black tracking-normal">Attendance</h2>
+          <p className="mt-1 text-sm font-semibold text-[#77837a]">
+            {hasSavedRecords ? "Saved attendance loaded" : "No saved attendance for this date yet"}
+          </p>
         </div>
         <div className="grid gap-3 sm:flex sm:items-center">
           <label className="flex h-12 items-center gap-3 rounded-2xl border border-[#dfe5dd] bg-[#f7f9f6] px-4">
