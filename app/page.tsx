@@ -172,6 +172,14 @@ function fromDbStudent(row: StudentRow): Student {
   };
 }
 
+function reportSetupMessage(errorMessage: string) {
+  if (errorMessage.includes("schema cache") || errorMessage.includes("payment_records") || errorMessage.includes("attendance_records")) {
+    return "Reports need the latest Supabase SQL. Run supabase/schema.sql in Supabase SQL Editor, then refresh.";
+  }
+
+  return errorMessage;
+}
+
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
@@ -272,13 +280,13 @@ export default function Home() {
       ]);
 
       if (attendanceResult.error) {
-        setNotice(`Report error: ${attendanceResult.error.message}`);
+        setNotice(reportSetupMessage(attendanceResult.error.message));
       } else {
         setAttendanceReports((attendanceResult.data ?? []) as AttendanceReportRow[]);
       }
 
       if (paymentResult.error) {
-        setNotice(`Payment report error: ${paymentResult.error.message}`);
+        setNotice(reportSetupMessage(paymentResult.error.message));
       } else {
         setPaymentReports(
           (paymentResult.data ?? []).map((row) => ({
@@ -360,7 +368,7 @@ export default function Home() {
       setIsSaving(false);
 
       if (paymentResult.error) {
-        setNotice(`Payment saved, report entry failed: ${paymentResult.error.message}`);
+        setNotice(`Payment saved. ${reportSetupMessage(paymentResult.error.message)}`);
       } else if (paymentResult.data) {
         setPaymentReports((currentReports) => [
           {
@@ -546,7 +554,7 @@ export default function Home() {
       setIsSaving(false);
 
       if (reportResult.error) {
-        setNotice(`Attendance saved, report failed: ${reportResult.error.message}`);
+        setNotice(`Attendance saved. ${reportSetupMessage(reportResult.error.message)}`);
       } else {
         const savedRows = (reportResult.data ?? []) as AttendanceReportRow[];
         setAttendanceReports((currentReports) => {
