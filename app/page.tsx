@@ -168,6 +168,10 @@ function monthLabel(monthValue: string) {
   }).format(new Date(year, month - 1, 1));
 }
 
+function defaultDateForMonth(monthValue: string) {
+  return monthValue === currentMonthValue() ? todayString() : monthStartString(monthValue);
+}
+
 function csvEscape(value: string | number) {
   const text = String(value);
   return `"${text.replaceAll('"', '""')}"`;
@@ -212,9 +216,12 @@ export default function Home() {
   const [dataSource, setDataSource] = useState<"supabase" | "local">(
     isSupabaseConfigured ? "supabase" : "local"
   );
+  const [selectedAttendanceDate, setSelectedAttendanceDate] = useState(todayString());
+  const [selectedFeeMonth, setSelectedFeeMonth] = useState(currentMonthValue());
   const [selectedReportMonth, setSelectedReportMonth] = useState(currentMonthValue());
   const [attendanceReports, setAttendanceReports] = useState<AttendanceReportRow[]>([]);
   const [paymentReports, setPaymentReports] = useState<PaymentReportRow[]>([]);
+  const [feePaymentReports, setFeePaymentReports] = useState<PaymentReportRow[]>([]);
 
   useEffect(() => {
     if (!supabase) {
@@ -277,6 +284,74 @@ export default function Home() {
 
     loadStudents();
   }, [user]);
+
+  useEffect(() => {
+    async function loadAttendanceForDate() {
+      if (!supabase || !user || studentRecords.length === 0) return;
+
+      const { data, error } = await supabase
+        .from("attendance_records")
+        .select("*")
+        .eq("attendance_date", selectedAttendanceDate);
+
+      if (error) {
+        setNotice(reportSetupMessage(error.message));
+        return;
+      }
+
+      if (!data || data.length === 0) {
+        setAttendance(
+          Object.fromEntries(
+            studentRecords.map((student) => [student.id, student.attendance])
+          )
+        );
+        return;
+      }
+
+      const savedAttendance = Object.fromEntries(
+        (data as AttendanceReportRow[]).map((record) => [record.student_id, record.status])
+      );
+      setAttendance(
+        Object.fromEntries(
+          studentRecords.map((student) => [
+            student.id,
+            savedAttendance[student.id] ?? student.attendance
+          ])
+        )
+      );
+    }
+
+    loadAttendanceForDate();
+  }, [selectedAttendanceDate, studentRecords, user]);
+
+  useEffect(() => {
+    async function loadFeePayments() {
+      if (!supabase || !user) return;
+
+      const monthStart = monthStartString(selectedFeeMonth);
+      const nextMonthStart = nextMonthStartString(selectedFeeMonth);
+      const { data, error } = await supabase
+        .from("payment_records")
+        .select("*")
+        .gte("payment_date", monthStart)
+        .lt("payment_date", nextMonthStart)
+        .order("payment_date", { ascending: false });
+
+      if (error) {
+        setNotice(reportSetupMessage(error.message));
+        return;
+      }
+
+      setFeePaymentReports(
+        (data ?? []).map((row) => ({
+          ...(row as PaymentReportRow),
+          amount: Number((row as PaymentReportRow).amount)
+        }))
+      );
+    }
+
+    loadFeePayments();
+  }, [selectedFeeMonth, user]);
 
   useEffect(() => {
     async function loadReports() {
@@ -353,7 +428,7 @@ export default function Home() {
     }
   }
 
-  async function savePayment(studentId: number, amount: number) {
+  async function savePayment(studentId: number, amount: number, paymentDate: string) {
     const targetStudent = studentRecords.find((student) => student.id === studentId);
     if (!targetStudent) return;
 
@@ -381,7 +456,7 @@ export default function Home() {
           student_name: targetStudent.name,
           batch: targetStudent.batch,
           amount,
-          payment_date: todayString()
+          payment_date: paymentDate
         })
         .select("*")
         .single();
@@ -389,14 +464,19 @@ export default function Home() {
 
       if (paymentResult.error) {
         setNotice(`Payment saved. ${reportSetupMessage(paymentResult.error.message)}`);
-      } else if (paymentResult.data && todayString().startsWith(selectedReportMonth)) {
-        setPaymentReports((currentReports) => [
-          {
-            ...(paymentResult.data as PaymentReportRow),
-            amount: Number((paymentResult.data as PaymentReportRow).amount)
-          },
-          ...currentReports
-        ]);
+      } else if (paymentResult.data) {
+        const savedPayment = {
+          ...(paymentResult.data as PaymentReportRow),
+          amount: Number((paymentResult.data as PaymentReportRow).amount)
+        };
+
+        if (paymentDate.startsWith(selectedFeeMonth)) {
+          setFeePaymentReports((currentReports) => [savedPayment, ...currentReports]);
+        }
+
+        if (paymentDate.startsWith(selectedReportMonth)) {
+          setPaymentReports((currentReports) => [savedPayment, ...currentReports]);
+        }
       }
     }
 
@@ -563,7 +643,7 @@ export default function Home() {
         student_id: student.id,
         student_name: student.name,
         batch: student.batch,
-        attendance_date: todayString(),
+        attendance_date: selectedAttendanceDate,
         status: attendance[student.id] ?? student.attendance
       }));
 
@@ -577,10 +657,10 @@ export default function Home() {
         setNotice(`Attendance saved. ${reportSetupMessage(reportResult.error.message)}`);
       } else {
         const savedRows = (reportResult.data ?? []) as AttendanceReportRow[];
-        if (todayString().startsWith(selectedReportMonth)) {
+        if (selectedAttendanceDate.startsWith(selectedReportMonth)) {
           setAttendanceReports((currentReports) => {
             const replaced = currentReports.filter(
-              (report) => report.attendance_date !== todayString()
+              (report) => report.attendance_date !== selectedAttendanceDate
             );
             return [...savedRows, ...replaced];
           });
@@ -723,13 +803,21 @@ export default function Home() {
             <AttendanceTab
               attendance={attendance}
               setAttendance={setAttendance}
+              selectedDate={selectedAttendanceDate}
+              setSelectedDate={setSelectedAttendanceDate}
               students={activeStudents}
               onSaveAttendance={saveAttendance}
               isSaving={isSaving}
             />
           )}
           {activeTab === "fees" && (
-            <FeesTab students={activeStudents} onOpenPayment={openPayment} />
+            <FeesTab
+              students={activeStudents}
+              selectedMonth={selectedFeeMonth}
+              setSelectedMonth={setSelectedFeeMonth}
+              paymentReports={feePaymentReports}
+              onOpenPayment={openPayment}
+            />
           )}
           {activeTab === "reports" && (
             <ReportsTab
@@ -746,6 +834,7 @@ export default function Home() {
       {selectedPaymentStudent && (
         <PaymentModal
           student={selectedPaymentStudent}
+          selectedMonth={selectedFeeMonth}
           onClose={() => setPaymentStudentId(null)}
           onSave={savePayment}
           isSaving={isSaving}
@@ -1052,12 +1141,16 @@ function FormField({
 function AttendanceTab({
   attendance,
   setAttendance,
+  selectedDate,
+  setSelectedDate,
   students,
   onSaveAttendance,
   isSaving
 }: {
   attendance: Record<number, AttendanceStatus>;
   setAttendance: (value: Record<number, AttendanceStatus>) => void;
+  selectedDate: string;
+  setSelectedDate: (value: string) => void;
   students: Student[];
   onSaveAttendance: () => void;
   isSaving: boolean;
@@ -1066,17 +1159,30 @@ function AttendanceTab({
     <section className="rounded-[1.75rem] bg-white p-4 shadow-[0_18px_60px_rgba(24,48,31,0.10)] sm:p-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-sm font-bold text-[#77837a]">June 12, 2026</p>
+          <p className="text-sm font-bold text-[#77837a]">{selectedDate}</p>
           <h2 className="text-2xl font-black tracking-normal">Attendance</h2>
         </div>
-        <button
-          onClick={onSaveAttendance}
-          disabled={isSaving}
-          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
-        >
-          <Check size={18} />
-          {isSaving ? "Saving..." : "Save"}
-        </button>
+        <div className="grid gap-3 sm:flex sm:items-center">
+          <label className="flex h-12 items-center gap-3 rounded-2xl border border-[#dfe5dd] bg-[#f7f9f6] px-4">
+            <CalendarDays size={18} className="text-[#285f3c]" />
+            <input
+              type="date"
+              value={selectedDate}
+              max={todayString()}
+              onChange={(event) => setSelectedDate(event.target.value)}
+              className="bg-transparent text-sm font-black text-[#162018] outline-none"
+              title="Select attendance date"
+            />
+          </label>
+          <button
+            onClick={onSaveAttendance}
+            disabled={isSaving}
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
+          >
+            <Check size={18} />
+            {isSaving ? "Saving..." : "Save"}
+          </button>
+        </div>
       </div>
 
       <div className="mt-5 space-y-3">
@@ -1120,25 +1226,55 @@ function AttendanceTab({
 
 function FeesTab({
   students,
+  selectedMonth,
+  setSelectedMonth,
+  paymentReports,
   onOpenPayment
 }: {
   students: Student[];
+  selectedMonth: string;
+  setSelectedMonth: (value: string) => void;
+  paymentReports: PaymentReportRow[];
   onOpenPayment: (studentId?: number) => void;
 }) {
+  const selectedMonthLabel = monthLabel(selectedMonth);
+  const monthlyCollected = paymentReports.reduce(
+    (sum, payment) => sum + Number(payment.amount),
+    0
+  );
+
   return (
     <section className="rounded-[1.75rem] bg-white p-4 shadow-[0_18px_60px_rgba(24,48,31,0.10)] sm:p-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-sm font-bold text-[#77837a]">June 2026</p>
+          <p className="text-sm font-bold text-[#77837a]">{selectedMonthLabel}</p>
           <h2 className="text-2xl font-black tracking-normal">Fee Tracking</h2>
         </div>
-        <button
-          onClick={() => onOpenPayment()}
-          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
-        >
-          <CreditCard size={18} />
-          Mark Payment
-        </button>
+        <div className="grid gap-3 sm:flex sm:items-center">
+          <label className="flex h-12 items-center gap-3 rounded-2xl border border-[#dfe5dd] bg-[#f7f9f6] px-4">
+            <CalendarDays size={18} className="text-[#285f3c]" />
+            <input
+              type="month"
+              value={selectedMonth}
+              max={currentMonthValue()}
+              onChange={(event) => setSelectedMonth(event.target.value)}
+              className="bg-transparent text-sm font-black text-[#162018] outline-none"
+              title="Select payment month"
+            />
+          </label>
+          <button
+            onClick={() => onOpenPayment()}
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
+          >
+            <CreditCard size={18} />
+            Mark Payment
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-3 sm:grid-cols-2">
+        <ReportCard label="Collected this month" value={money(monthlyCollected)} />
+        <ReportCard label="Payment records" value={String(paymentReports.length)} helper={selectedMonthLabel} />
       </div>
 
       <div className="mt-5 space-y-3">
@@ -1175,6 +1311,27 @@ function FeesTab({
         ) : (
           <EmptyState title="No fee records" text="Add a student to create a monthly fee record." />
         )}
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
+        <h3 className="text-lg font-black">Payments in {selectedMonthLabel}</h3>
+        <div className="mt-4 space-y-2">
+          {paymentReports.length > 0 ? (
+            paymentReports.slice(0, 8).map((payment) => (
+              <ReportRow
+                key={payment.id}
+                title={payment.student_name}
+                detail={`${payment.batch} · ${payment.payment_date}`}
+                value={money(payment.amount)}
+              />
+            ))
+          ) : (
+            <EmptyState
+              title="No payments for this month"
+              text="Choose another month or mark a payment for this month."
+            />
+          )}
+        </div>
       </div>
     </section>
   );
@@ -1396,19 +1553,25 @@ function EmptyState({ title, text }: { title: string; text: string }) {
 
 function PaymentModal({
   student,
+  selectedMonth,
   onClose,
   onSave,
   isSaving
 }: {
   student: Student;
+  selectedMonth: string;
   onClose: () => void;
-  onSave: (studentId: number, amount: number) => void;
+  onSave: (studentId: number, amount: number, paymentDate: string) => void;
   isSaving: boolean;
 }) {
   const due = student.fee - student.paid;
   const [amount, setAmount] = useState(String(due));
+  const [paymentDate, setPaymentDate] = useState(defaultDateForMonth(selectedMonth));
   const amountValue = Number(amount);
-  const canSave = Number.isFinite(amountValue) && amountValue > 0;
+  const canSave =
+    Number.isFinite(amountValue) &&
+    amountValue > 0 &&
+    paymentDate.startsWith(selectedMonth);
 
   return (
     <div className="fixed inset-0 z-30 grid place-items-center bg-[#162018]/55 px-4 backdrop-blur-sm">
@@ -1443,6 +1606,28 @@ function PaymentModal({
           />
         </label>
 
+        <label className="mt-5 block">
+          <span className="text-sm font-black">Payment date</span>
+          <input
+            type="date"
+            value={paymentDate}
+            min={monthStartString(selectedMonth)}
+            max={
+              selectedMonth === currentMonthValue()
+                ? todayString()
+                : formatLocalDate(
+                    new Date(
+                      Number(selectedMonth.slice(0, 4)),
+                      Number(selectedMonth.slice(5, 7)),
+                      0
+                    )
+                  )
+            }
+            onChange={(event) => setPaymentDate(event.target.value)}
+            className="mt-2 h-14 w-full rounded-2xl border border-[#dfe5dd] bg-[#f6f7f4] px-4 text-base font-black outline-none focus:border-[#285f3c]"
+          />
+        </label>
+
         <div className="mt-5 grid grid-cols-2 gap-3">
           <button
             onClick={onClose}
@@ -1451,7 +1636,7 @@ function PaymentModal({
             Cancel
           </button>
           <button
-            onClick={() => onSave(student.id, amountValue)}
+            onClick={() => onSave(student.id, amountValue, paymentDate)}
             disabled={!canSave || isSaving}
             className="h-12 rounded-2xl bg-[#285f3c] text-sm font-black text-white disabled:cursor-not-allowed disabled:bg-[#dfe5dd] disabled:text-[#7b887f]"
           >
