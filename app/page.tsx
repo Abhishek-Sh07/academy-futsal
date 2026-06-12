@@ -136,21 +136,36 @@ function money(value: number) {
   return `Rs. ${value.toLocaleString("en-IN")}`;
 }
 
+function formatLocalDate(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function todayString() {
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalDate(new Date());
 }
 
-function monthStartString() {
-  const date = new Date();
-  return new Date(date.getFullYear(), date.getMonth(), 1).toISOString().slice(0, 10);
+function currentMonthValue() {
+  return todayString().slice(0, 7);
 }
 
-function weekStartString() {
-  const date = new Date();
-  const day = date.getDay() || 7;
-  const monday = new Date(date);
-  monday.setDate(date.getDate() - day + 1);
-  return monday.toISOString().slice(0, 10);
+function monthStartString(monthValue = currentMonthValue()) {
+  return `${monthValue}-01`;
+}
+
+function nextMonthStartString(monthValue: string) {
+  const [year, month] = monthValue.split("-").map(Number);
+  return formatLocalDate(new Date(year, month, 1));
+}
+
+function monthLabel(monthValue: string) {
+  const [year, month] = monthValue.split("-").map(Number);
+  return new Intl.DateTimeFormat("en", {
+    month: "long",
+    year: "numeric"
+  }).format(new Date(year, month - 1, 1));
 }
 
 function csvEscape(value: string | number) {
@@ -197,6 +212,7 @@ export default function Home() {
   const [dataSource, setDataSource] = useState<"supabase" | "local">(
     isSupabaseConfigured ? "supabase" : "local"
   );
+  const [selectedReportMonth, setSelectedReportMonth] = useState(currentMonthValue());
   const [attendanceReports, setAttendanceReports] = useState<AttendanceReportRow[]>([]);
   const [paymentReports, setPaymentReports] = useState<PaymentReportRow[]>([]);
 
@@ -266,16 +282,20 @@ export default function Home() {
     async function loadReports() {
       if (!supabase || !user) return;
 
+      const monthStart = monthStartString(selectedReportMonth);
+      const nextMonthStart = nextMonthStartString(selectedReportMonth);
       const [attendanceResult, paymentResult] = await Promise.all([
         supabase
           .from("attendance_records")
           .select("*")
-          .gte("attendance_date", monthStartString())
+          .gte("attendance_date", monthStart)
+          .lt("attendance_date", nextMonthStart)
           .order("attendance_date", { ascending: false }),
         supabase
           .from("payment_records")
           .select("*")
-          .gte("payment_date", monthStartString())
+          .gte("payment_date", monthStart)
+          .lt("payment_date", nextMonthStart)
           .order("payment_date", { ascending: false })
       ]);
 
@@ -298,7 +318,7 @@ export default function Home() {
     }
 
     loadReports();
-  }, [user]);
+  }, [selectedReportMonth, user]);
 
   const filteredStudents = useMemo(() => {
     return studentRecords.filter((student) => {
@@ -369,7 +389,7 @@ export default function Home() {
 
       if (paymentResult.error) {
         setNotice(`Payment saved. ${reportSetupMessage(paymentResult.error.message)}`);
-      } else if (paymentResult.data) {
+      } else if (paymentResult.data && todayString().startsWith(selectedReportMonth)) {
         setPaymentReports((currentReports) => [
           {
             ...(paymentResult.data as PaymentReportRow),
@@ -557,12 +577,14 @@ export default function Home() {
         setNotice(`Attendance saved. ${reportSetupMessage(reportResult.error.message)}`);
       } else {
         const savedRows = (reportResult.data ?? []) as AttendanceReportRow[];
-        setAttendanceReports((currentReports) => {
-          const replaced = currentReports.filter(
-            (report) => report.attendance_date !== todayString()
-          );
-          return [...savedRows, ...replaced];
-        });
+        if (todayString().startsWith(selectedReportMonth)) {
+          setAttendanceReports((currentReports) => {
+            const replaced = currentReports.filter(
+              (report) => report.attendance_date !== todayString()
+            );
+            return [...savedRows, ...replaced];
+          });
+        }
       }
     }
 
@@ -712,6 +734,8 @@ export default function Home() {
           {activeTab === "reports" && (
             <ReportsTab
               students={activeStudents}
+              selectedMonth={selectedReportMonth}
+              setSelectedMonth={setSelectedReportMonth}
               attendanceReports={attendanceReports}
               paymentReports={paymentReports}
             />
@@ -1158,25 +1182,25 @@ function FeesTab({
 
 function ReportsTab({
   students,
+  selectedMonth,
+  setSelectedMonth,
   attendanceReports,
   paymentReports
 }: {
   students: Student[];
+  selectedMonth: string;
+  setSelectedMonth: (value: string) => void;
   attendanceReports: AttendanceReportRow[];
   paymentReports: PaymentReportRow[];
 }) {
-  const weekStart = weekStartString();
-  const monthStart = monthStartString();
-  const weeklyAttendance = attendanceReports.filter(
-    (report) => report.attendance_date >= weekStart
-  );
-  const monthlyPayments = paymentReports.filter(
-    (payment) => payment.payment_date >= monthStart
-  );
+  const monthStart = monthStartString(selectedMonth);
+  const selectedMonthLabel = monthLabel(selectedMonth);
+  const monthAttendance = attendanceReports;
+  const monthlyPayments = paymentReports;
 
-  const weeklyPresent = weeklyAttendance.filter((report) => report.status === "Present").length;
-  const weeklyLate = weeklyAttendance.filter((report) => report.status === "Late").length;
-  const weeklyAbsent = weeklyAttendance.filter((report) => report.status === "Absent").length;
+  const monthPresent = monthAttendance.filter((report) => report.status === "Present").length;
+  const monthLate = monthAttendance.filter((report) => report.status === "Late").length;
+  const monthAbsent = monthAttendance.filter((report) => report.status === "Absent").length;
   const totalExpected = students.reduce((sum, student) => sum + student.fee, 0);
   const totalPaid = students.reduce((sum, student) => sum + student.paid, 0);
   const totalDue = totalExpected - totalPaid;
@@ -1189,7 +1213,9 @@ function ReportsTab({
 
   function downloadFeeCsv() {
     const rows = [
-      ["Student", "Batch", "Monthly Fee", "Paid", "Due", "Status"],
+      ["Month", selectedMonthLabel],
+      [],
+      ["Student", "Batch", "Monthly Fee", "Current Paid", "Current Due", "Status"],
       ...students.map((student) => [
         student.name,
         student.batch,
@@ -1197,13 +1223,22 @@ function ReportsTab({
         student.paid,
         student.fee - student.paid,
         student.feeStatus
+      ]),
+      [],
+      ["Payment History"],
+      ["Student", "Batch", "Amount", "Date"],
+      ...monthlyPayments.map((payment) => [
+        payment.student_name,
+        payment.batch,
+        payment.amount,
+        payment.payment_date
       ])
     ];
     const csv = rows.map((row) => row.map(csvEscape).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `futsal-fee-report-${monthStart}.csv`;
+    link.download = `futsal-report-${selectedMonth}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -1214,35 +1249,48 @@ function ReportsTab({
     <section className="rounded-[1.75rem] bg-white p-4 shadow-[0_18px_60px_rgba(24,48,31,0.10)] sm:p-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-sm font-bold text-[#77837a]">This week and month</p>
+          <p className="text-sm font-bold text-[#77837a]">{selectedMonthLabel}</p>
           <h2 className="text-2xl font-black tracking-normal">Reports</h2>
         </div>
-        <button
-          onClick={downloadFeeCsv}
-          className="inline-flex h-12 items-center justify-center rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
-        >
-          Download CSV
-        </button>
+        <div className="grid gap-3 sm:flex sm:items-center">
+          <label className="flex h-12 items-center gap-3 rounded-2xl border border-[#dfe5dd] bg-[#f7f9f6] px-4">
+            <CalendarDays size={18} className="text-[#285f3c]" />
+            <input
+              type="month"
+              value={selectedMonth}
+              max={currentMonthValue()}
+              onChange={(event) => setSelectedMonth(event.target.value)}
+              className="bg-transparent text-sm font-black text-[#162018] outline-none"
+              title="Select report month"
+            />
+          </label>
+          <button
+            onClick={downloadFeeCsv}
+            className="inline-flex h-12 items-center justify-center rounded-2xl bg-[#285f3c] px-4 text-sm font-black text-white"
+          >
+            Download CSV
+          </button>
+        </div>
       </div>
 
       <div className="mt-5 grid gap-3 sm:grid-cols-3">
         <ReportCard label="Expected fees" value={money(totalExpected)} />
-        <ReportCard label="Collected" value={money(totalPaid)} helper={`${money(monthlyHistoryCollected)} recorded this month`} />
+        <ReportCard label="Collected" value={money(totalPaid)} helper={`${money(monthlyHistoryCollected)} recorded in ${selectedMonthLabel}`} />
         <ReportCard label="Pending" value={money(totalDue)} helper={`${pendingStudents} pending, ${paidStudents} paid`} />
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div className="rounded-2xl border border-[#e5ebe3] bg-[#fbfcfa] p-4">
-          <h3 className="text-lg font-black">Weekly attendance</h3>
-          <p className="mt-1 text-sm font-semibold text-[#77837a]">From {weekStart}</p>
+          <h3 className="text-lg font-black">Attendance report</h3>
+          <p className="mt-1 text-sm font-semibold text-[#77837a]">{selectedMonthLabel}</p>
           <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-            <FeeBox label="Present" value={String(weeklyPresent)} />
-            <FeeBox label="Late" value={String(weeklyLate)} />
-            <FeeBox label="Absent" value={String(weeklyAbsent)} strong={weeklyAbsent > 0} />
+            <FeeBox label="Present" value={String(monthPresent)} />
+            <FeeBox label="Late" value={String(monthLate)} />
+            <FeeBox label="Absent" value={String(monthAbsent)} strong={monthAbsent > 0} />
           </div>
           <div className="mt-4 space-y-2">
-            {weeklyAttendance.length > 0 ? (
-              weeklyAttendance.slice(0, 8).map((report) => (
+            {monthAttendance.length > 0 ? (
+              monthAttendance.slice(0, 8).map((report) => (
                 <ReportRow
                   key={`${report.student_id}-${report.attendance_date}`}
                   title={report.student_name}
@@ -1252,8 +1300,8 @@ function ReportsTab({
               ))
             ) : (
               <EmptyState
-                title="No weekly attendance yet"
-                text="Open Attendance and press Save to create today's report."
+                title="No attendance for this month"
+                text="Choose another month or save attendance to create records."
               />
             )}
           </div>
